@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Horizonte - Sistema</title>
+
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/12.12.0/firebase-app.js";
+import { getFirestore, collection, addDoc, getDocs, query, where, doc, setDoc, getDoc, orderBy } from "https://www.gstatic.com/firebasejs/12.12.0/firebase-firestore.js";
+import { getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/12.12.0/firebase-auth.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyDV9Pvq4uxGD3BgMepXejPQfhHjyZcAG90",
+  authDomain: "horizonte-coletas.firebaseapp.com",
+  projectId: "horizonte-coletas"
+};
+
+const app = initializeApp(firebaseConfig);
+const db = getFirestore(app);
+const auth = getAuth(app);
+
+let usuarioAtual = null;
+const materiaisDisponiveis = ["Papelão","Plástico","PET","Alumínio","Vidro","Ferro"];
+
+onAuthStateChanged(auth, async (user) => {
+  if (user) {
+    usuarioAtual = user;
+    loginCard.style.display = 'none';
+    appDiv.style.display = 'block';
+    mostrarTela('coleta');
+    carregarPerfil();
+    carregar();
+    listar();
+  } else {
+    loginCard.style.display = 'block';
+    appDiv.style.display = 'none';
+  }
+});
+
+window.mostrarTela = (tela) => {
+  document.querySelectorAll('.tela').forEach(t=>t.style.display='none');
+  document.getElementById(tela).style.display='block';
+};
+
+window.login = async () => {
+  await signInWithEmailAndPassword(auth, emailInput.value, senhaInput.value);
+};
+
+window.registrar = async () => {
+  await createUserWithEmailAndPassword(auth, emailInput.value, senhaInput.value);
+};
+
+window.logout = async () => {
+  await signOut(auth);
+};
+
+window.salvarPerfil = async () => {
+  await setDoc(doc(db, "usuarios", usuarioAtual.uid), {
+    nome: perfilNome.value,
+    telefone: perfilTelefone.value,
+    foto: perfilFotoPreview.src
+  });
+};
+
+window.carregarPerfil = async () => {
+  const snap = await getDoc(doc(db, "usuarios", usuarioAtual.uid));
+  if(snap.exists()){
+    const d = snap.data();
+    perfilNome.value = d.nome || "";
+    perfilTelefone.value = d.telefone || "";
+    if(d.foto) perfilFotoPreview.src = d.foto;
+  }
+};
+
+window.previewFoto = (input) => {
+  const file = input.files[0];
+  if(!file) return;
+  const reader = new FileReader();
+  reader.onload = e => perfilFotoPreview.src = e.target.result;
+  reader.readAsDataURL(file);
+};
+
+window.buscarCEP = async () => {
+  const cep = cepInput.value.replace(/\D/g,'');
+  if(cep.length !== 8) return;
+  const res = await fetch("https://viacep.com.br/ws/" + cep + "/json/");
+  const d = await res.json();
+  if(d.erro) return;
+  rua.value = d.logradouro;
+  bairro.value = d.bairro;
+  cidade.value = d.localidade;
+  estado.value = d.uf;
+};
+
+window.adicionarMaterial = () => {
+  const container = document.getElementById("materiais");
+  if(container.children.length >= 5) return;
+
+  let options = "";
+  materiaisDisponiveis.forEach(m => options += "<option>"+m+"</option>");
+
+  const div = document.createElement('div');
+  div.className = "material-item";
+  div.innerHTML =
+    '<select class="tipo">'+options+'</select>' +
+    '<select class="embalagem"><option>Fardos</option><option>Bags</option></select>' +
+    '<input placeholder="Qtd" class="quantidade">' +
+    '<input placeholder="Peso (kg)" class="peso" oninput="calcularTotal()">' +
+    '<button class="remover" onclick="removerMaterial(this)">Remover</button>';
+
+  container.appendChild(div);
+};
+
+window.removerMaterial = (btn) => {
+  btn.parentElement.remove();
+  calcularTotal();
+};
+
+window.calcularTotal = () => {
+  let total = 0;
+  document.querySelectorAll('.peso').forEach(i=> total += Number(i.value||0));
+  totalPeso.innerText = "Peso total: " + total + " kg";
+};
+
+window.salvar = async () => {
+  const materiaisArr = [];
+  document.querySelectorAll('#materiais div').forEach(div=>{
+    materiaisArr.push({
+      tipo: div.querySelector('.tipo').value,
+      embalagem: div.querySelector('.embalagem').value,
+      quantidade: div.querySelector('.quantidade').value,
+      peso: div.querySelector('.peso').value
+    });
+  });
+
+  await addDoc(collection(db,'coletas'), {
+    userId: usuarioAtual.uid,
+    nome: nome.value,
+    telefone: telefone.value,
+    rua: rua.value,
+    numero: numero.value,
+    bairro: bairro.value,
+    cidade: cidade.value,
+    estado: estado.value,
+    cep: cepInput.value,
+    data: data.value,
+    periodo: periodo.value,
+    materiais: materiaisArr,
+    criadoEm: Date.now()
+  });
+
+  listar();
+  carregar();
+  mostrarTela('historico');
+};
+
+async function carregar(){
+  const snap = await getDocs(query(collection(db,'coletas'), where('userId','==',usuarioAtual.uid)));
+  let total = 0;
+  snap.forEach(doc=>{
+    doc.data().materiais?.forEach(m=> total += Number(m.peso||0));
+  });
+  totalEl.innerText = "Total coletado: " + total + " kg";
+}
+
+async function listar(){
+  const lista = document.getElementById("listaColetas");
+  lista.innerHTML = "";
+
+  const snap = await getDocs(query(collection(db,'coletas'), where('userId','==',usuarioAtual.uid), orderBy('criadoEm','desc')));
+
+  snap.forEach(doc=>{
+    const c = doc.data();
+    const div = document.createElement('div');
+    div.className = "item";
+    div.innerHTML = `📅 ${c.data} - 🕒 ${c.periodo}<br>📍 ${c.cidade}`;
+    lista.appendChild(div);
+  });
+}
+</script>
+
+<style>
+body{margin:0;background:#0f172a;color:white;font-family:Arial}
+.header{text-align:center;padding:15px}
+.logo{max-width:150px}
+.nav{display:flex;gap:5px;padding:10px}
+.nav button{flex:1;padding:10px;border:none;border-radius:8px;background:#1e293b;color:white}
+.container{max-width:900px;margin:auto;padding:10px}
+.card{background:#1e293b;padding:20px;border-radius:12px;margin-bottom:10px}
+input,select{width:100%;margin:5px 0;padding:10px;border-radius:8px;border:none}
+button{padding:10px;background:#22c55e;border:none;border-radius:8px;width:100%}
+.remover{background:#ef4444;margin-top:5px}
+.logout{background:#ef4444}
+.material-item{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px}
+.tela{display:none}
+.item{padding:10px;border-bottom:1px solid #ccc}
+</style>
+</head>
+<body>
+
+<div class="header">
+<img src="logo_horizonte_branca.png" class="logo">
+</div>
+
+<div class="container">
+
+<div id="loginCard" class="card">
+<h2>Login</h2>
+<input id="emailInput" placeholder="Email">
+<input id="senhaInput" type="password" placeholder="Senha">
+<button onclick="login()">Entrar</button>
+<button onclick="registrar()">Criar conta</button>
+</div>
+
+<div id="appDiv" style="display:none">
+
+<div class="nav">
+<button onclick="mostrarTela('coleta')">Coleta</button>
+<button onclick="mostrarTela('historico')">Histórico</button>
+<button onclick="mostrarTela('dashboard')">Dashboard</button>
+<button onclick="mostrarTela('perfil')">Perfil</button>
+</div>
+
+<div id="coleta" class="tela">
+<div class="card">
+<h2>Nova Coleta</h2>
+<input id="nome" placeholder="Nome">
+<input id="telefone" placeholder="Telefone">
+<input id="cepInput" placeholder="CEP" onblur="buscarCEP()">
+<input id="rua" placeholder="Rua">
+<input id="numero" placeholder="Número">
+<input id="bairro" placeholder="Bairro">
+<input id="cidade" placeholder="Cidade">
+<input id="estado" placeholder="Estado">
+<label>📅 Data</label>
+<input id="data" type="date">
+<label>🕒 Período</label>
+<select id="periodo"><option>Manhã</option><option>Tarde</option></select>
+<div id="materiais"></div>
+<button onclick="adicionarMaterial()">Adicionar Material</button>
+<h3 id="totalPeso">Peso total: 0 kg</h3>
+<button onclick="salvar()">Enviar</button>
+</div>
+</div>
+
+<div id="historico" class="tela">
+<div class="card">
+<h2>Histórico</h2>
+<div id="listaColetas"></div>
+</div>
+</div>
+
+<div id="dashboard" class="tela">
+<div class="card">
+<h2>Dashboard</h2>
+<p id="totalEl"></p>
+</div>
+</div>
+
+<div id="perfil" class="tela">
+<div class="card">
+<h2>Perfil</h2>
+<img id="perfilFotoPreview" style="width:80px;border-radius:50%">
+<input type="file" onchange="previewFoto(this)">
+<input id="perfilNome" placeholder="Nome">
+<input id="perfilTelefone" placeholder="Telefone">
+<button onclick="salvarPerfil()">Salvar</button>
+<button class="logout" onclick="logout()">Sair</button>
+</div>
+</div>
+
+</div>
+
+</div>
+
+</body>
+</html>
